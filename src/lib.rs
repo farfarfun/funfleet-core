@@ -98,6 +98,7 @@ mod tests {
 
 /// Bounded newline-delimited transport for interactive subprocess protocols.
 pub struct Lines {
+    partial: Vec<u8>,
     _child: tokio::process::Child,
     input: tokio::process::ChildStdin,
     output: tokio::io::BufReader<tokio::io::Take<tokio::process::ChildStdout>>,
@@ -112,6 +113,7 @@ impl Lines {
             .kill_on_drop(true)
             .spawn()?;
         Ok(Self {
+            partial: Vec::new(),
             input: child.stdin.take().unwrap(),
             output: tokio::io::BufReader::new(child.stdout.take().unwrap().take(limit)),
             _child: child,
@@ -126,11 +128,11 @@ impl Lines {
 
     pub async fn receive(&mut self) -> io::Result<Vec<u8>> {
         use tokio::io::AsyncBufReadExt;
-        let mut line = vec![];
-        self.output.read_until(b'\n', &mut line).await?;
-        if line.last() != Some(&b'\n') {
+        // Keep a partial frame if select! cancels this read for an outgoing write.
+        self.output.read_until(b'\n', &mut self.partial).await?;
+        if self.partial.last() != Some(&b'\n') {
             return Err(io::Error::other("process closed or exceeded output limit"));
         }
-        Ok(line)
+        Ok(std::mem::take(&mut self.partial))
     }
 }
