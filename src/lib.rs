@@ -95,3 +95,42 @@ mod tests {
         );
     }
 }
+
+/// Bounded newline-delimited transport for interactive subprocess protocols.
+pub struct Lines {
+    _child: tokio::process::Child,
+    input: tokio::process::ChildStdin,
+    output: tokio::io::BufReader<tokio::io::Take<tokio::process::ChildStdout>>,
+}
+
+impl Lines {
+    pub fn spawn(mut command: Command, limit: u64) -> io::Result<Self> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        Ok(Self {
+            input: child.stdin.take().unwrap(),
+            output: tokio::io::BufReader::new(child.stdout.take().unwrap().take(limit)),
+            _child: child,
+        })
+    }
+
+    pub async fn send(&mut self, data: &[u8]) -> io::Result<()> {
+        self.input.write_all(data).await?;
+        self.input.write_all(b"\n").await?;
+        self.input.flush().await
+    }
+
+    pub async fn receive(&mut self) -> io::Result<Vec<u8>> {
+        use tokio::io::AsyncBufReadExt;
+        let mut line = vec![];
+        self.output.read_until(b'\n', &mut line).await?;
+        if line.last() != Some(&b'\n') {
+            return Err(io::Error::other("process closed or exceeded output limit"));
+        }
+        Ok(line)
+    }
+}
