@@ -5,10 +5,20 @@ use tokio::{
 };
 
 pub async fn capture(
+    command: Command,
+    input: &str,
+    limit: u64,
+    deadline: Duration,
+) -> io::Result<(bool, String)> {
+    capture_stream(command, input, limit, deadline, |_| {}).await
+}
+
+pub async fn capture_stream(
     mut command: Command,
     input: &str,
     limit: u64,
     deadline: Duration,
+    mut on_stdout: impl FnMut(&[u8]),
 ) -> io::Result<(bool, String)> {
     let mut child = command
         .stdin(Stdio::piped())
@@ -24,10 +34,23 @@ pub async fn capture(
     let read = async {
         tokio::try_join!(
             async move { stdin.write_all(input.as_bytes()).await },
-            stdout.read_to_end(&mut out),
+            async {
+                let mut buf = [0; 8192];
+                loop {
+                    let n = stdout.read(&mut buf).await?;
+                    if n == 0 {
+                        return Ok::<_, io::Error>(());
+                    }
+                    out.extend_from_slice(&buf[..n]);
+                    if out.len() as u64 > limit {
+                        return Err(io::Error::other("output limit exceeded"));
+                    }
+                    on_stdout(&buf[..n]);
+                }
+            },
             stderr.read_to_end(&mut err)
         )?;
-        if out.len() as u64 > limit || err.len() as u64 > limit {
+        if err.len() as u64 > limit {
             return Err(io::Error::other("output limit exceeded"));
         }
         let ok = child.wait().await?.success();
@@ -53,14 +76,17 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn treats_input_as_data() {
-        let result = capture(
+        let mut chunks = vec![];
+        let result = capture_stream(
             Command::new("cat"),
             "$(exit 1)",
             128,
             Duration::from_secs(2),
+            |bytes| chunks.extend_from_slice(bytes),
         )
         .await
         .unwrap();
+        assert_eq!(chunks, b"$(exit 1)");
         assert_eq!(result, (true, "$(exit 1)".into()));
         assert!(
             capture(Command::new("cat"), "long", 2, Duration::from_secs(2))
