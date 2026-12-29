@@ -1,3 +1,5 @@
+pub mod source;
+
 use std::{io, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
