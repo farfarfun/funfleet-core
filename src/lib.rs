@@ -193,3 +193,42 @@ impl Lines {
         Ok(std::mem::take(&mut self.partial))
     }
 }
+
+/// Build an offline, unprivileged Linux container from an exact local image.
+/// No host files, ambient environment, or daemon endpoints are passed through.
+#[cfg(target_os = "linux")]
+pub fn offline_container(image: &str, name: &str) -> io::Result<Command> {
+    let digest = image.strip_prefix("sha256:").unwrap_or_default();
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || name.is_empty()
+        || name.len() > 100
+        || name.starts_with('-')
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut cmd = Command::new("/usr/bin/docker");
+    cmd.env_clear().args([
+        "run",
+        "--pull=never",
+        "--name",
+        name,
+        "-i",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user=65534:65534",
+        "--pids-limit=64",
+        "--cpus=1",
+        "--memory=768m",
+        "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777",
+        "--workdir=/tmp",
+        "--env=HOME=/tmp",
+        "--env=TMPDIR=/tmp",
+    ]);
+    Ok(cmd)
+}
