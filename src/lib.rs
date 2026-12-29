@@ -197,7 +197,7 @@ impl Lines {
 /// Build an offline, unprivileged Linux container from an exact local image.
 /// No host files, ambient environment, or daemon endpoints are passed through.
 #[cfg(target_os = "linux")]
-pub fn offline_container(image: &str, name: &str) -> io::Result<Command> {
+pub fn offline_container(image: &str, name: &str, start: bool) -> io::Result<Command> {
     let digest = image.strip_prefix("sha256:").unwrap_or_default();
     if digest.len() != 64
         || !digest
@@ -212,7 +212,7 @@ pub fn offline_container(image: &str, name: &str) -> io::Result<Command> {
     }
     let mut cmd = Command::new("/usr/bin/docker");
     cmd.env_clear().args([
-        "run",
+        if start { "run" } else { "create" },
         "--pull=never",
         "--name",
         name,
