@@ -75,6 +75,23 @@ pub async fn capture_stream(
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn content_length_counts_bytes_and_rejects_ambiguous_frames() {
+        let mut pipe = Lines::spawn(Command::new("cat"), 256).unwrap();
+        for value in ["中文", "two\nlines"] {
+            pipe.send_frame(value.as_bytes()).await.unwrap();
+            assert_eq!(pipe.receive_frame().await.unwrap(), value.as_bytes());
+        }
+        for invalid in [
+            b"Content-Length: 1\r\nContent-Length: 2\r\n\r\nx".as_slice(),
+            b"Content-Length: 1000000000\r\n\r\n",
+        ] {
+            let mut pipe = Lines::spawn(Command::new("cat"), 128).unwrap();
+            pipe.send(invalid).await.unwrap();
+            assert!(pipe.receive_frame().await.is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn treats_input_as_data() {
         let mut chunks = vec![];
         let result = capture_stream(
@@ -96,7 +113,7 @@ mod tests {
     }
 }
 
-/// Bounded newline-delimited transport for interactive subprocess protocols.
+/// Bounded transport for line-based or Content-Length framed subprocess protocols.
 pub struct Lines {
     partial: Vec<u8>,
     _child: tokio::process::Child,
@@ -124,6 +141,46 @@ impl Lines {
         self.input.write_all(data).await?;
         self.input.write_all(b"\n").await?;
         self.input.flush().await
+    }
+
+    pub async fn send_frame(&mut self, data: &[u8]) -> io::Result<()> {
+        self.input
+            .write_all(format!("Content-Length: {}\r\n\r\n", data.len()).as_bytes())
+            .await?;
+        self.input.write_all(data).await?;
+        self.input.flush().await
+    }
+
+    /// Discard the transport if a frame read is cancelled or fails.
+    pub async fn receive_frame(&mut self) -> io::Result<Vec<u8>> {
+        let invalid = io::ErrorKind::InvalidData;
+        let mut size = None;
+        for _ in 0..16 {
+            let bytes = self.receive().await?;
+            if bytes == b"\r\n" {
+                let len = size.ok_or(invalid)?;
+                let remaining = self
+                    .output
+                    .get_ref()
+                    .limit()
+                    .saturating_add(self.output.buffer().len() as u64);
+                if len == 0 || len as u64 > remaining || len > 1048576 {
+                    return Err(invalid.into());
+                }
+                let mut data = vec![0; len];
+                self.output.read_exact(&mut data).await?;
+                return Ok(data);
+            }
+            let line = std::str::from_utf8(&bytes).map_err(|_| invalid)?;
+            let (name, value) = line.split_once(':').ok_or(invalid)?;
+            if name.eq_ignore_ascii_case("Content-Length") {
+                if size.is_some() {
+                    return Err(invalid.into());
+                }
+                size = Some(value.trim().parse::<usize>().map_err(|_| invalid)?);
+            }
+        }
+        Err(invalid.into())
     }
 
     pub async fn receive(&mut self) -> io::Result<Vec<u8>> {
