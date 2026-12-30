@@ -1,6 +1,6 @@
 # funfleet-core
 
-FunFleet Rust 技术核心，负责进程执行、输入输出和资源限制。该组件随 FunFleet 联合工作区固定版本，当前属于早期开发预览。
+FunFleet Rust 技术核心，负责进程执行、输入输出和资源限制。该组件随 FunFleet 联合工作区固定版本，随 v0.2.0 交付，团队功能默认关闭。
 
 ## 使用
 
